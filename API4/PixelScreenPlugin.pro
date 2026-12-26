@@ -14,8 +14,8 @@ CONFIG +=                                                                       
     plugin                                                                                      \
     silent
 
-MAJOR       = 0
-MINOR       = 9
+MAJOR       = 1
+MINOR       = 7
 SUFFIX      = git
 
 COMMITS     = $$system("git rev-list --count HEAD")
@@ -80,6 +80,9 @@ SOURCES +=                                                                      
 # Header files
 HEADERS +=                                                                                      \
     ../common/DeviceUpdateVTableHook.h                                                          \
+    ../common/FramePacer.h                                                                      \
+    ../common/OverlayPreview.h                                                                  \
+    ../common/PixelArt.h                                                                        \
     PixelScreenPlugin.h                                                                         \
     PixelScreenTab.h                                                                            \
     DeviceSettingsPage.h                                                                        \

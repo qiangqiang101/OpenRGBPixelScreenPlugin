@@ -16,6 +16,8 @@
 #include <QTimer>
 #include <chrono>
 #include <map>
+#include <memory>
+#include <unordered_map>
 #include <mutex>
 #include <vector>
 #include <string>
@@ -24,6 +26,9 @@
 #include "RGBController.h"
 #include "LogManager.h"
 #include "../common/DeviceUpdateVTableHook.h"
+#include "../common/FramePacer.h"
+#include "../common/OverlayPreview.h"
+#include "../common/PixelArt.h"
 
 // Font structure representing a character's LED matrix layout
 struct Glyph
@@ -53,6 +58,7 @@ struct DeviceMatrixSettings
     std::string lhm_url = "http://127.0.0.1:8085/data.json";
     int sensor_update_interval = 1000; // ms: 250, 500, 1000, 2000
     std::string pixel_art_json = "[ [1, 0, 0, 1], [0, 1, 1, 0], [0, 1, 1, 0], [1, 0, 0, 1] ]"; // 2D Pixel Art Matrix JSON
+    int pixel_art_frame_ms = 200; // duration of each pixel art frame
     std::string scroll_direction = "Left"; // "Off", "Left", "Right", "Ping-Pong"
     int scroll_speed = 50;      // 1 to 100
     int fps = 20;               // 1 to 60 FPS
@@ -60,6 +66,7 @@ struct DeviceMatrixSettings
     unsigned char text_g = 255;
     unsigned char text_b = 255;
     bool invert_color = false;
+    bool show_in_device_view = false;
     int padding_x = 0;
     int padding_y = 0;
     int text_align = 0; // 0: Start, 1: Center, 2: End
@@ -69,6 +76,8 @@ struct DeviceMatrixSettings
     int ping_pong_direction = -1;
     std::chrono::steady_clock::time_point last_animation_update;
     double animation_accumulator = 0.0;
+    std::shared_ptr<const pixelscreen::PixelArt> parsed_art; // cache of parsed_art_json
+    std::string parsed_art_json;
 };
 
 struct MatrixTextSettings
@@ -136,6 +145,7 @@ public slots:
 
 private slots:
     void                        OnSensorTimerTimeout();
+    void                        OnFrameTimerTimeout();
 
 public:
     /*-----------------------------------------------------*\
@@ -150,8 +160,16 @@ private:
     PixelScreenTab*                    ui = nullptr;
     HardwareSensorManager*             sensor_manager = nullptr;
     QTimer*                            sensor_timer = nullptr;
+    QTimer*                            frame_timer = nullptr;
     MatrixTextSettings                 settings;
     std::mutex                         settings_mutex;
+    pixelscreen::FramePacer            frame_pacer; // guarded by settings_mutex
+    // Controllers whose color buffer currently contains the overlay, guarded by settings_mutex
+    std::unordered_map<RGBController*, pixelscreen::OverlayPreview<RGBColor>> previews;
+
+    // Target of OnControllerUpdated, null while no plugin is loaded
+    static std::mutex                   instance_mutex;
+    static PixelScreenPlugin*           instance;
     std::vector<MatrixZoneTarget>      matrix_zones;
     std::shared_mutex                  matrix_zones_mutex;
     std::vector<RGBController*>        hooked_controllers;
@@ -174,11 +192,20 @@ private:
     int                                 GetSpacing(const std::string& ch, const std::string& font_size, bool time);
     Glyph                               GetGlyph(const std::string& ch, const std::string& font_size, bool time);
     std::string                         FormatDateTime(const std::string& format);
-    void                                AdvanceAnimation(DeviceMatrixSettings& dev_settings);
+    void                                AdvanceAnimation(DeviceMatrixSettings& dev_settings, bool self_paced);
     void                                OverlayTextOnBuffer(const MatrixZoneTarget& target,
                                                             DeviceMatrixSettings& dev_settings,
                                                             RGBColor* colors,
                                                             std::size_t color_count);
+    bool                                IsPreviewEnabled(RGBController* controller) const;
+    void                                ComposeFrame(RGBController* controller,
+                                                     bool advance_animation,
+                                                     bool self_paced,
+                                                     std::vector<RGBColor>& background,
+                                                     std::vector<RGBColor>& frame);
+    void                                RefreshPreview(RGBController* controller);
+    void                                RemovePreviews();
+    static void                         OnControllerUpdated(void* controller_arg);
     static void                         OnDeviceUpdateHook(void* callback_arg,
                                                            RGBController* controller,
                                                            const PixelScreenDeviceUpdateHook::OriginalCall& original_call);

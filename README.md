@@ -18,7 +18,7 @@
 Render custom scrolling text, clock, hardware sensors and pixel art on OpenRGB matrices.
 
 # 🛠️ Download
-## OpenRGB 1.0 and 1.0+ (Plugin API Version 5)
+## OpenRGB 1.0 or newer (Plugin API Version 5)
 ### Gitlab
 - [Windows 64](https://gitlab.com/OpenRGBDevelopers/OpenRGBPixelScreenPlugin/-/jobs/artifacts/main/download?job=API5%20Windows%20x64)
 - [Linux amd64](https://gitlab.com/OpenRGBDevelopers/OpenRGBPixelScreenPlugin/-/jobs/artifacts/main/download?job=API5%20Linux%20amd64)
@@ -193,6 +193,24 @@ Another example: On Air on my 32x8 Matrix
 ```
 
 <img width="1437" height="904" alt="image" src="https://github.com/user-attachments/assets/a3984138-a460-42b2-88eb-52d8066fb057" />
+Pixels can also have their own color. Use a hex color code in quotes instead of 1, you can mix them in the same matrix:
+```
+[
+[0, "#ff0000", "#ff0000", 0],
+["#00ff00", 1, 1, "#00ff00"],
+[0, "#0000ff", "#0000ff", 0]
+]
+```
+Zero is off, One uses the Text Color. Numbers in between like 0.5 are dimmed.
+
+To make an animation, put several matrices (frames) of the same size into one more array. Set the speed with Pixel Art Frame Time:
+```
+[
+[[1, 0], [0, 1]],
+[[0, 1], [1, 0]]
+]
+```
+
 I made a simple html page to create pixel art: https://pixelart.nolliergb.com/
 
 ### ⏲ Sensor Data

@@ -46,11 +46,13 @@ private slots:
     void on_sensorAddButton_clicked();
     void on_alignRadio_toggled();
     void on_pixelArtEdit_textChanged();
+    void on_pixelArtFrameSpin_valueChanged(int value);
     void on_scrollDirCombo_currentTextChanged(const QString &text);
     void on_scrollSpeedSlider_valueChanged(int value);
     void on_textColorButton_clicked();
     void on_fpsSlider_valueChanged(int value);
     void on_invertColorCheck_stateChanged(int state);
+    void on_deviceViewCheck_stateChanged(int state);
     void on_paddingXSpin_valueChanged(int value);
     void on_paddingYSpin_valueChanged(int value);
     void on_sensorDataUpdated();
@@ -82,6 +84,7 @@ private:
     QRadioButton *alignCenterRadio;
     QRadioButton *alignEndRadio;
     QTextEdit   *pixelArtEdit;
+    QSpinBox    *pixelArtFrameSpin;
     QComboBox   *scrollDirCombo;
     QSlider     *scrollSpeedSlider;
     QLabel      *scrollSpeedValueLabel;
@@ -89,6 +92,7 @@ private:
     QSlider     *fpsSlider;
     QLabel      *fpsValueLabel;
     QCheckBox   *invertColorCheck;
+    QCheckBox   *deviceViewCheck;
     QSpinBox    *paddingXSpin;
     QSpinBox    *paddingYSpin;
 

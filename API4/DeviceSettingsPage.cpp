@@ -28,6 +28,11 @@ DeviceSettingsPage::DeviceSettingsPage(PixelScreenPlugin* plugin_ptr, const std:
     enabledCheck = new QCheckBox("Enable Matrix Text for this device", settingsGroupBox);
     formLayout->addRow("Status:", enabledCheck);
 
+    deviceViewCheck = new QCheckBox("Show in OpenRGB device view", settingsGroupBox);
+    deviceViewCheck->setToolTip("Also shows the content in the Devices tab.\n"
+                                "Turn this off before saving a profile, or the visible frame is saved as LED colors.");
+    formLayout->addRow("Preview:", deviceViewCheck);
+
     // 1. Display Mode
     displayModeCombo = new QComboBox(settingsGroupBox);
     displayModeCombo->addItem("Time / Clock");
@@ -130,7 +135,16 @@ DeviceSettingsPage::DeviceSettingsPage(PixelScreenPlugin* plugin_ptr, const std:
     pixelArtEdit = new QTextEdit(settingsGroupBox);
     pixelArtEdit->setPlainText("[ [1, 0, 0, 1], [0, 1, 1, 0], [0, 1, 1, 0], [1, 0, 0, 1] ]");
     pixelArtEdit->setMaximumHeight(90);
+    pixelArtEdit->setToolTip("0 = off, 1 = on using the Text Color, 0.5 = half brightness, \"#RRGGBB\" = on using that color.\n"
+                             "Put several matrices in one more pair of brackets to animate them: [ frame, frame, ... ]");
     formLayout->addRow("Pixel Art Matrix (JSON):", pixelArtEdit);
+
+    pixelArtFrameSpin = new QSpinBox(settingsGroupBox);
+    pixelArtFrameSpin->setRange(20, 10000);
+    pixelArtFrameSpin->setSingleStep(10);
+    pixelArtFrameSpin->setSuffix(" ms");
+    pixelArtFrameSpin->setToolTip("How long each frame of an animated pixel art is shown");
+    formLayout->addRow("Pixel Art Frame Time:", pixelArtFrameSpin);
 
     // Scroll Direction
     scrollDirCombo = new QComboBox(settingsGroupBox);
@@ -192,6 +206,7 @@ DeviceSettingsPage::DeviceSettingsPage(PixelScreenPlugin* plugin_ptr, const std:
 
     // Signal connections
     connect(enabledCheck, &QCheckBox::stateChanged, this, &DeviceSettingsPage::on_enabledCheck_stateChanged);
+    connect(deviceViewCheck, &QCheckBox::stateChanged, this, &DeviceSettingsPage::on_deviceViewCheck_stateChanged);
     connect(displayModeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &DeviceSettingsPage::on_displayModeCombo_currentIndexChanged);
     connect(fontSizeCombo, &QComboBox::currentTextChanged, this, &DeviceSettingsPage::on_fontSizeCombo_currentTextChanged);
     connect(customTextEdit, &QTextEdit::textChanged, this, &DeviceSettingsPage::on_customTextEdit_textChanged);
@@ -208,6 +223,7 @@ DeviceSettingsPage::DeviceSettingsPage(PixelScreenPlugin* plugin_ptr, const std:
     connect(alignCenterRadio, &QRadioButton::toggled, this, &DeviceSettingsPage::on_alignRadio_toggled);
     connect(alignEndRadio, &QRadioButton::toggled, this, &DeviceSettingsPage::on_alignRadio_toggled);
     connect(pixelArtEdit, &QTextEdit::textChanged, this, &DeviceSettingsPage::on_pixelArtEdit_textChanged);
+    connect(pixelArtFrameSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, &DeviceSettingsPage::on_pixelArtFrameSpin_valueChanged);
     connect(scrollDirCombo, &QComboBox::currentTextChanged, this, &DeviceSettingsPage::on_scrollDirCombo_currentTextChanged);
     connect(scrollSpeedSlider, &QSlider::valueChanged, this, &DeviceSettingsPage::on_scrollSpeedSlider_valueChanged);
     connect(textColorButton, &QPushButton::clicked, this, &DeviceSettingsPage::on_textColorButton_clicked);
@@ -237,6 +253,7 @@ void DeviceSettingsPage::LoadSettingsToPage()
     const DeviceMatrixSettings dev_s = plugin->GetDeviceSettings(device_name);
 
     enabledCheck->setChecked(dev_s.enabled);
+    deviceViewCheck->setChecked(dev_s.show_in_device_view);
 
     // Map internal display_mode to combo index:
     // 0->0(Time), 1->1(Custom), 2->2(PixelArt), 3->2(PixelArt alt), 4->3(Sensor)
@@ -252,6 +269,7 @@ void DeviceSettingsPage::LoadSettingsToPage()
     timeFormatEdit->setEnabled(mode_idx == 0);
     customTextEdit->setEnabled(mode_idx == 1);
     pixelArtEdit->setEnabled(is_art);
+    pixelArtFrameSpin->setEnabled(is_art);
     UpdateSensorUI(is_sensor);
 
     fontSizeCombo->setCurrentText(QString::fromStdString(dev_s.font_size));
@@ -260,6 +278,7 @@ void DeviceSettingsPage::LoadSettingsToPage()
     sensorFormatEdit->setPlainText(QString::fromStdString(dev_s.sensor_format));
     lhmUrlEdit->setText(QString::fromStdString(dev_s.lhm_url.empty() ? "http://127.0.0.1:8085/data.json" : dev_s.lhm_url));
     pixelArtEdit->setPlainText(QString::fromStdString(dev_s.pixel_art_json));
+    pixelArtFrameSpin->setValue(dev_s.pixel_art_frame_ms);
 
     // Sensor interval radios
     if (dev_s.sensor_update_interval <= 250)       sensorInterval250Radio->setChecked(true);
@@ -320,6 +339,15 @@ void DeviceSettingsPage::on_enabledCheck_stateChanged(int state)
     });
 }
 
+void DeviceSettingsPage::on_deviceViewCheck_stateChanged(int state)
+{
+    if (loading_ui) return;
+    plugin->UpdateDeviceSettings(device_name, [state](DeviceMatrixSettings& settings)
+    {
+        settings.show_in_device_view = (state == Qt::Checked);
+    });
+}
+
 void DeviceSettingsPage::on_displayModeCombo_currentIndexChanged(int index)
 {
     if (loading_ui) return;
@@ -338,6 +366,7 @@ void DeviceSettingsPage::on_displayModeCombo_currentIndexChanged(int index)
     timeFormatEdit->setEnabled(index == 0);
     customTextEdit->setEnabled(index == 1);
     pixelArtEdit->setEnabled(is_art);
+    pixelArtFrameSpin->setEnabled(is_art);
     UpdateSensorUI(is_sensor);
 
 }
@@ -557,6 +586,15 @@ void DeviceSettingsPage::on_invertColorCheck_stateChanged(int state)
     plugin->UpdateDeviceSettings(device_name, [state](DeviceMatrixSettings& settings)
     {
         settings.invert_color = (state == Qt::Checked);
+    });
+}
+
+void DeviceSettingsPage::on_pixelArtFrameSpin_valueChanged(int value)
+{
+    if (loading_ui) return;
+    plugin->UpdateDeviceSettings(device_name, [value](DeviceMatrixSettings& settings)
+    {
+        settings.pixel_art_frame_ms = value;
     });
 }
 

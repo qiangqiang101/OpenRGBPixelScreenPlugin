@@ -22,9 +22,15 @@
 
 #include <algorithm>
 ResourceManagerInterface* PixelScreenPlugin::api = nullptr;
+std::mutex PixelScreenPlugin::instance_mutex;
+PixelScreenPlugin* PixelScreenPlugin::instance = nullptr;
 
 PixelScreenPlugin::~PixelScreenPlugin()
 {
+    {
+        std::lock_guard<std::mutex> lock(instance_mutex);
+        if (instance == this) instance = nullptr;
+    }
     PixelScreenDeviceUpdateHook::Uninstall(this);
 }
 
@@ -65,6 +71,10 @@ void PixelScreenPlugin::Load(ResourceManagerInterface* resource_manager_ptr)
 
     // Load fonts and configurations
     LoadFonts();
+    {
+        std::lock_guard<std::mutex> lock(instance_mutex);
+        instance = this;
+    }
     LoadSettings();
 
     // Rebuild active device matrix zones list
@@ -85,6 +95,13 @@ void PixelScreenPlugin::Load(ResourceManagerInterface* resource_manager_ptr)
     ui = new PixelScreenTab(this);
     ui->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
+    // Drives the animation whenever nothing else is updating the device
+    frame_timer = new QTimer(this);
+    frame_timer->setSingleShot(true);
+    frame_timer->setTimerType(Qt::PreciseTimer);
+    connect(frame_timer, &QTimer::timeout, this, &PixelScreenPlugin::OnFrameTimerTimeout);
+    frame_timer->start(0);
+
     OnSensorTimerTimeout(); // fetch only if enabled && Sensor Data mode
 }
 
@@ -102,10 +119,28 @@ void PixelScreenPlugin::Unload()
 {
     LOG_INFO("[PixelScreenPlugin] Unloading\n");
 
+    if (frame_timer)
+    {
+        frame_timer->stop();
+        frame_timer->deleteLater();
+        frame_timer = nullptr;
+    }
+
+    // Stop drawing previews.  Taking the mutex waits for a running callback.
+    {
+        std::lock_guard<std::mutex> lock(instance_mutex);
+        instance = nullptr;
+    }
+    for (RGBController* controller : api->GetRGBControllers())
+    {
+        if (controller) controller->UnregisterUpdateCallback(controller);
+    }
+
     // Stop all new render callbacks and wait for in-flight device sends
     // before any plugin-owned state can be destroyed.
     PixelScreenDeviceUpdateHook::Uninstall(this);
     hooked_controllers.clear();
+    RemovePreviews();
 
     if (sensor_timer) { sensor_timer->stop(); sensor_timer->deleteLater(); sensor_timer = nullptr; }
     if (sensor_manager)
@@ -211,7 +246,17 @@ void PixelScreenPlugin::UpdateControllers()
             == installed_controllers.end())
         {
             PixelScreenDeviceUpdateHook::UninstallController(old_controller, this);
+            std::lock_guard<std::mutex> settings_lock(settings_mutex);
+            frame_pacer.Forget(old_controller);
+            previews.erase(old_controller);
         }
+    }
+
+    // Outside our locks: OpenRGB runs callbacks while holding its own.
+    for (RGBController* controller : installed_controllers)
+    {
+        controller->UnregisterUpdateCallback(controller);
+        controller->RegisterUpdateCallback(OnControllerUpdated, controller);
     }
 
     if (ui)
@@ -383,6 +428,7 @@ void PixelScreenPlugin::LoadSettings()
                     if (j.contains("custom_text")) dev_s.custom_text = j["custom_text"];
                     if (j.contains("time_format")) dev_s.time_format = j["time_format"];
                     if (j.contains("pixel_art_json")) dev_s.pixel_art_json = j["pixel_art_json"];
+                    if (j.contains("pixel_art_frame_ms")) dev_s.pixel_art_frame_ms = j["pixel_art_frame_ms"];
                     if (j.contains("scroll_direction")) dev_s.scroll_direction = j["scroll_direction"];
                     if (j.contains("scroll_speed")) dev_s.scroll_speed = j["scroll_speed"];
                     if (j.contains("fps")) dev_s.fps = j["fps"];
@@ -390,6 +436,7 @@ void PixelScreenPlugin::LoadSettings()
                     if (j.contains("text_g")) dev_s.text_g = j["text_g"];
                     if (j.contains("text_b")) dev_s.text_b = j["text_b"];
                     if (j.contains("invert_color")) dev_s.invert_color = j["invert_color"];
+                    if (j.contains("show_in_device_view")) dev_s.show_in_device_view = j["show_in_device_view"];
                     if (j.contains("padding_x")) dev_s.padding_x = j["padding_x"];
                     if (j.contains("padding_y")) dev_s.padding_y = j["padding_y"];
                     if (j.contains("text_align")) dev_s.text_align = j["text_align"];
@@ -434,6 +481,7 @@ void PixelScreenPlugin::SaveSettings()
             j["custom_text"] = dev_s.custom_text;
             j["time_format"] = dev_s.time_format;
             j["pixel_art_json"] = dev_s.pixel_art_json;
+            j["pixel_art_frame_ms"] = dev_s.pixel_art_frame_ms;
             j["scroll_direction"] = dev_s.scroll_direction;
             j["scroll_speed"] = dev_s.scroll_speed;
             j["fps"] = dev_s.fps;
@@ -441,6 +489,7 @@ void PixelScreenPlugin::SaveSettings()
             j["text_g"] = dev_s.text_g;
             j["text_b"] = dev_s.text_b;
             j["invert_color"] = dev_s.invert_color;
+            j["show_in_device_view"] = dev_s.show_in_device_view;
             j["padding_x"] = dev_s.padding_x;
             j["padding_y"] = dev_s.padding_y;
             j["text_align"] = dev_s.text_align;
@@ -703,7 +752,75 @@ std::string PixelScreenPlugin::FormatDateTime(const std::string& format)
     return str;
 }
 
-void PixelScreenPlugin::AdvanceAnimation(DeviceMatrixSettings& dev_s)
+void PixelScreenPlugin::OnFrameTimerTimeout()
+{
+    const auto now = pixelscreen::FramePacer::Clock::now();
+    auto next_wake = now + pixelscreen::FramePacer::StreamTimeout;
+    std::vector<RGBController*> due_controllers;
+
+    {
+        std::lock_guard<std::mutex> settings_lock(settings_mutex);
+        std::shared_lock<std::shared_mutex> zones_lock(matrix_zones_mutex);
+
+        // Highest FPS of the enabled zones on each controller, 0 if none.
+        std::map<RGBController*, int> controller_fps;
+        for (const MatrixZoneTarget& target : matrix_zones)
+        {
+            int& fps = controller_fps[target.controller];
+            const auto setting = settings.device_settings.find(target.display_name);
+            if (setting != settings.device_settings.end() && setting->second.enabled)
+            {
+                fps = std::max(fps, std::max(1, setting->second.fps));
+            }
+        }
+
+        for (const auto& entry : controller_fps)
+        {
+            // A disabled controller needs one more frame to erase the overlay.
+            const bool due = entry.second > 0
+                           ? frame_pacer.IsFrameDue(entry.first, entry.second, now, next_wake)
+                           : frame_pacer.HasOverlay(entry.first);
+            if (due)
+            {
+                due_controllers.push_back(entry.first);
+            }
+        }
+    }
+
+    // Call into controllers without holding our locks: the device thread takes
+    // them while it is already inside the controller.
+    for (RGBController* controller : due_controllers)
+    {
+        // The device list may have changed since matrix_zones was built.
+        const auto& controllers = api->GetRGBControllers();
+        if (std::find(controllers.begin(), controllers.end(), controller) == controllers.end())
+        {
+            continue;
+        }
+
+        // LED colors are not shown in other modes, and automatically saving
+        // modes would write every frame to the device's flash memory.
+        const int mode = controller->GetMode();
+        if (mode < 0
+            || static_cast<std::size_t>(mode) >= controller->modes.size()
+            || controller->modes[mode].color_mode != MODE_COLORS_PER_LED
+            || (controller->modes[mode].flags & MODE_FLAG_AUTOMATIC_SAVE))
+        {
+            continue;
+        }
+        {
+            std::lock_guard<std::mutex> settings_lock(settings_mutex);
+            frame_pacer.MarkRequested(controller);
+        }
+        controller->UpdateLEDs();
+    }
+
+    const auto delay = std::chrono::duration_cast<std::chrono::milliseconds>(
+        next_wake - pixelscreen::FramePacer::Clock::now()).count();
+    frame_timer->start(static_cast<int>(std::max<long long>(1, delay)));
+}
+
+void PixelScreenPlugin::AdvanceAnimation(DeviceMatrixSettings& dev_s, bool self_paced)
 {
     const auto now = std::chrono::steady_clock::now();
     if (dev_s.last_animation_update.time_since_epoch().count() == 0)
@@ -725,13 +842,17 @@ void PixelScreenPlugin::AdvanceAnimation(DeviceMatrixSettings& dev_s)
     const int animation_fps = std::max(1, std::min(60, dev_s.fps));
     const double frame_time = 1.0 / static_cast<double>(animation_fps);
     dev_s.animation_accumulator += elapsed;
-    const double animation_frames = std::floor(dev_s.animation_accumulator / frame_time);
+    /* Frames we requested already arrive at the configured rate.  Tolerate
+     * timer jitter and use the real elapsed time, otherwise rounding to whole
+     * frames would alternately skip and double steps. */
+    const double tolerance = self_paced ? 0.25 : 0.0;
+    const double animation_frames = std::floor(dev_s.animation_accumulator / frame_time + tolerance);
     if (animation_frames < 1.0)
     {
         return;
     }
 
-    const double consumed_time = animation_frames * frame_time;
+    const double consumed_time = self_paced ? dev_s.animation_accumulator : animation_frames * frame_time;
     dev_s.animation_accumulator -= consumed_time;
     const float distance = static_cast<float>((dev_s.scroll_speed / 2.0) * consumed_time);
 
@@ -746,6 +867,161 @@ void PixelScreenPlugin::AdvanceAnimation(DeviceMatrixSettings& dev_s)
     else if (dev_s.scroll_direction == "Ping-Pong" || dev_s.scroll_direction == "Ping-Pong Up down" || dev_s.scroll_direction == "Ping-Pong Up Down")
     {
         dev_s.scroll_offset += distance * dev_s.ping_pong_direction;
+    }
+}
+
+bool PixelScreenPlugin::IsPreviewEnabled(RGBController* controller) const
+{
+    for (const MatrixZoneTarget& target : matrix_zones)
+    {
+        const auto setting = settings.device_settings.find(target.display_name);
+        if (target.controller == controller
+            && setting != settings.device_settings.end()
+            && setting->second.enabled
+            && setting->second.show_in_device_view)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Splits the colors in frame into the clean background and that background
+ * with the overlay on top.  Requires settings_mutex and matrix_zones_mutex. */
+void PixelScreenPlugin::ComposeFrame(RGBController* controller,
+                                     bool advance_animation,
+                                     bool self_paced,
+                                     std::vector<RGBColor>& background,
+                                     std::vector<RGBColor>& frame)
+{
+    std::vector<pixelscreen::OverlayPreview<RGBColor>::Range> zone_ranges;
+    std::vector<std::pair<const MatrixZoneTarget*, DeviceMatrixSettings*>> overlays;
+
+    for (const MatrixZoneTarget& target : matrix_zones)
+    {
+        if (target.controller != controller)
+        {
+            continue;
+        }
+
+        if (target.zone_idx >= controller->zones.size())
+        {
+            continue;
+        }
+        const std::size_t zone_leds = controller->zones[target.zone_idx].leds_count;
+        const std::size_t first = std::min<std::size_t>(controller->zones[target.zone_idx].start_idx, frame.size());
+        zone_ranges.emplace_back(first, first + std::min(zone_leds, frame.size() - first));
+
+        const auto setting = settings.device_settings.find(target.display_name);
+        if (setting != settings.device_settings.end() && setting->second.enabled)
+        {
+            overlays.emplace_back(&target, &setting->second);
+        }
+    }
+
+    const auto preview = previews.find(controller);
+    if (preview != previews.end())
+    {
+        preview->second.RecoverBackground(
+            frame, zone_ranges, frame_pacer.IsForeignStreaming(controller, pixelscreen::FramePacer::Clock::now()));
+    }
+    background = frame;
+
+    for (const auto& overlay : overlays)
+    {
+        if (advance_animation)
+        {
+            AdvanceAnimation(*overlay.second, self_paced);
+        }
+        OverlayTextOnBuffer(*overlay.first, *overlay.second, frame.data(), frame.size());
+    }
+}
+
+/* Draws the overlay for OpenRGB's device view only.  SendOverlayFrame recovers
+ * the background and composes its own frame, so this never decides what the
+ * hardware shows. */
+void PixelScreenPlugin::RefreshPreview(RGBController* controller)
+{
+    std::lock_guard<std::mutex> settings_lock(settings_mutex);
+    std::shared_lock<std::shared_mutex> zones_lock(matrix_zones_mutex);
+
+    // Only SendOverlayFrame starts a preview.  While it is sending a frame, the
+    // colors may contain an overlay which must not be taken for the background.
+    if (previews.find(controller) == previews.end())
+    {
+        return;
+    }
+    const bool show_preview = IsPreviewEnabled(controller);
+
+    const std::size_t color_count = controller->colors.size();
+    RGBColor* colors = color_count == 0 ? nullptr : controller->colors.data();
+    if (!colors)
+    {
+        return;
+    }
+
+    std::vector<RGBColor> background;
+    std::vector<RGBColor> frame(colors, colors + color_count);
+    ComposeFrame(controller, false, false, background, frame);
+
+    if (show_preview)
+    {
+        std::copy(frame.begin(), frame.end(), colors);
+        previews[controller].Store(std::move(background), std::move(frame));
+    }
+    else
+    {
+        std::copy(background.begin(), background.end(), colors);
+        previews.erase(controller);
+    }
+}
+
+/* Puts the background back into every controller still showing a preview. */
+void PixelScreenPlugin::RemovePreviews()
+{
+    std::lock_guard<std::mutex> settings_lock(settings_mutex);
+    std::shared_lock<std::shared_mutex> zones_lock(matrix_zones_mutex);
+
+    const auto& controllers = api->GetRGBControllers();
+    for (const auto& preview : previews)
+    {
+        RGBController* controller = preview.first;
+        if (std::find(controllers.begin(), controllers.end(), controller) == controllers.end())
+        {
+            continue;
+        }
+
+        const std::size_t color_count = controller->colors.size();
+        RGBColor* colors = color_count == 0 ? nullptr : controller->colors.data();
+        if (!colors)
+        {
+            continue;
+        }
+
+        std::vector<RGBColor> background;
+        std::vector<RGBColor> frame(colors, colors + color_count);
+        ComposeFrame(controller, false, false, background, frame);
+        std::copy(background.begin(), background.end(), colors);
+    }
+    previews.clear();
+}
+
+/* Runs in the thread calling UpdateLEDs(), before the device view repaints. */
+void PixelScreenPlugin::OnControllerUpdated(void* controller_arg)
+{
+    std::lock_guard<std::mutex> lock(instance_mutex);
+    if (!instance)
+    {
+        return;
+    }
+
+    try
+    {
+        instance->RefreshPreview(static_cast<RGBController*>(controller_arg));
+    }
+    catch (...)
+    {
+        // Only the preview is affected, never let it break the caller.
     }
 }
 
@@ -789,9 +1065,13 @@ void PixelScreenPlugin::SendOverlayFrame(
         }
     }
 
+    const bool self_paced = frame_pacer.OnFrameSent(
+        controller, has_enabled_zone, pixelscreen::FramePacer::Clock::now());
+
     const std::size_t color_count = controller->colors.size();
     RGBColor* colors = color_count == 0 ? nullptr : controller->colors.data();
-    if (!has_enabled_zone || !colors)
+    const bool has_preview = previews.find(controller) != previews.end();
+    if ((!has_enabled_zone && !has_preview) || !colors)
     {
         zones_lock.unlock();
         settings_lock.unlock();
@@ -799,68 +1079,58 @@ void PixelScreenPlugin::SendOverlayFrame(
         return;
     }
 
-    std::vector<RGBColor> backup_colors;
+    std::vector<RGBColor> background_colors;
     std::vector<RGBColor> rendered_colors;
-    bool original_started = false;
+    bool show_preview = false;
 
+    try
+    {
+        rendered_colors.assign(colors, colors + color_count);
+        ComposeFrame(controller, true, self_paced, background_colors, rendered_colors);
+
+        show_preview = IsPreviewEnabled(controller);
+        if (show_preview)
+        {
+            previews[controller].Store(background_colors, rendered_colors);
+        }
+        else
+        {
+            previews.erase(controller);
+        }
+    }
+    catch (...)
+    {
+        // The controller's colors are still untouched, send them as they are.
+        zones_lock.unlock();
+        settings_lock.unlock();
+        original_call.Invoke(controller);
+        return;
+    }
+
+    std::copy(rendered_colors.begin(), rendered_colors.end(), colors);
+    zones_lock.unlock();
+    settings_lock.unlock();
+
+    // Without a preview the overlay only exists while the frame is being sent.
+    // Colors written by someone else in the meantime are newer, keep those.
     auto restore_colors = [&]
     {
-        if (backup_colors.size() != color_count)
+        if (!show_preview && std::equal(rendered_colors.begin(), rendered_colors.end(), colors))
         {
-            return;
-        }
-
-        if (rendered_colors.size() == color_count
-            && std::equal(rendered_colors.begin(), rendered_colors.end(), colors))
-        {
-            std::copy(backup_colors.begin(), backup_colors.end(), colors);
-        }
-        else if (rendered_colors.empty())
-        {
-            std::copy(backup_colors.begin(), backup_colors.end(), colors);
+            std::copy(background_colors.begin(), background_colors.end(), colors);
         }
     };
 
     try
     {
-        backup_colors.assign(colors, colors + color_count);
-
-        for (const MatrixZoneTarget& target : matrix_zones)
-        {
-            if (target.controller != controller)
-            {
-                continue;
-            }
-
-            auto setting = settings.device_settings.find(target.display_name);
-            if (setting == settings.device_settings.end() || !setting->second.enabled)
-            {
-                continue;
-            }
-
-            AdvanceAnimation(setting->second);
-            OverlayTextOnBuffer(target, setting->second, colors, color_count);
-        }
-
-        rendered_colors.assign(colors, colors + color_count);
-        zones_lock.unlock();
-        settings_lock.unlock();
-        original_started = true;
         original_call.Invoke(controller);
-        restore_colors();
     }
     catch (...)
     {
-        if (zones_lock.owns_lock()) zones_lock.unlock();
-        if (settings_lock.owns_lock()) settings_lock.unlock();
         restore_colors();
-        if (!original_started)
-        {
-            original_call.Invoke(controller);
-            return;
-        }
         throw;
     }
+    restore_colors();
 }
 
 void PixelScreenPlugin::OnSensorTimerTimeout()
@@ -922,48 +1192,21 @@ void PixelScreenPlugin::OverlayTextOnBuffer(const MatrixZoneTarget& target,
     int total_height = 0;
     int glyph_h = 8;
     std::vector<RenderedGlyph> rendered_glyphs;
+    const pixelscreen::PixelArtFrame* art_frame = nullptr; // pixel art only
 
     if (dev_s.display_mode == 2 || dev_s.display_mode == 3)
     {
-        try
+        if (!dev_s.parsed_art || dev_s.parsed_art_json != dev_s.pixel_art_json)
         {
-            nlohmann::json art_j = nlohmann::json::parse(dev_s.pixel_art_json);
-            if (art_j.is_array() && !art_j.empty())
-            {
-                Glyph custom_glyph;
-                custom_glyph.height = static_cast<unsigned int>(art_j.size());
-                custom_glyph.width = 0;
-                custom_glyph.grid.resize(custom_glyph.height);
-
-                for (size_t r = 0; r < art_j.size(); r++)
-                {
-                    if (art_j[r].is_array())
-                    {
-                        if (art_j[r].size() > custom_glyph.width)
-                        {
-                            custom_glyph.width = static_cast<unsigned int>(art_j[r].size());
-                        }
-                        custom_glyph.grid[r].resize(art_j[r].size());
-                        for (size_t c = 0; c < art_j[r].size(); c++)
-                        {
-                            custom_glyph.grid[r][c] = art_j[r][c].get<int>();
-                        }
-                    }
-                }
-
-                if (custom_glyph.width > 0 && custom_glyph.height > 0)
-                {
-                    rendered_glyphs.push_back({custom_glyph, 0, 0, false});
-                    total_width = custom_glyph.width;
-                    total_height = custom_glyph.height;
-                    glyph_h = custom_glyph.height;
-                }
-            }
+            dev_s.parsed_art = std::make_shared<const pixelscreen::PixelArt>(
+                pixelscreen::ParsePixelArt<nlohmann::json>(dev_s.pixel_art_json));
+            dev_s.parsed_art_json = dev_s.pixel_art_json;
         }
-        catch (...)
-        {
-        }
-        if (rendered_glyphs.empty()) return;
+        if (dev_s.parsed_art->frames.empty()) return;
+
+        art_frame = &dev_s.parsed_art->FrameAt(std::chrono::steady_clock::now(), dev_s.pixel_art_frame_ms);
+        total_width = dev_s.parsed_art->width;
+        total_height = dev_s.parsed_art->height;
     }
     else
     {
@@ -1172,8 +1415,18 @@ void PixelScreenPlugin::OverlayTextOnBuffer(const MatrixZoneTarget& target,
             src_y = src_y - dev_s.padding_y;
             
             bool pixel_on = false;
+            const pixelscreen::PixelArtCell* art_cell = nullptr;
             
-            if (src_x >= 0 && src_x < total_width && src_y >= 0 && src_y < total_height)
+            if (art_frame)
+            {
+                if (src_x >= 0 && src_y >= 0
+                    && static_cast<std::size_t>(src_y) < art_frame->size()
+                    && static_cast<std::size_t>(src_x) < (*art_frame)[src_y].size())
+                {
+                    art_cell = &(*art_frame)[src_y][src_x];
+                }
+            }
+            else if (src_x >= 0 && src_x < total_width && src_y >= 0 && src_y < total_height)
             {
                 for (const auto& rg : rendered_glyphs)
                 {
@@ -1200,13 +1453,20 @@ void PixelScreenPlugin::OverlayTextOnBuffer(const MatrixZoneTarget& target,
             
             RGBColor underlying_color = colors[color_index];
             RGBColor pixel_color;
-            if (dev_s.invert_color)
+            if (art_cell && art_cell->has_color)
             {
-                pixel_color = pixel_on ? underlying_color : text_color;
+                // Pixels with their own color keep it, even when inverted
+                pixel_color = ToRGBColor(art_cell->r, art_cell->g, art_cell->b);
             }
             else
             {
-                pixel_color = pixel_on ? text_color : underlying_color;
+                const RGBColor on_color  = dev_s.invert_color ? underlying_color : text_color;
+                const RGBColor off_color = dev_s.invert_color ? text_color : underlying_color;
+                const float level = art_cell ? art_cell->level : (pixel_on ? 1.0f : 0.0f);
+                pixel_color = ToRGBColor(
+                    pixelscreen::MixChannel(RGBGetRValue(off_color), RGBGetRValue(on_color), level),
+                    pixelscreen::MixChannel(RGBGetGValue(off_color), RGBGetGValue(on_color), level),
+                    pixelscreen::MixChannel(RGBGetBValue(off_color), RGBGetBValue(on_color), level));
             }
             
             colors[color_index] = pixel_color;

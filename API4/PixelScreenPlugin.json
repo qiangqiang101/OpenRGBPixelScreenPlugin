@@ -2,10 +2,10 @@
     "Id" : "org.openrgb.pixelscreenplugin",
     "Name" : "OpenRGB Pixel Screen Plugin",
     "VendorId" : "openrgb",
-    "Version" : "0.9.19",
-    "VersionStr" : "0.9+ (git19)",
+    "Version" : "1.7.30",
+    "VersionStr" : "1.7+ (git30)",
     "Url" : "https://github.com/qiangqiang101/OpenRGBPixelScreenPlugin",
-    "Commit" : "5abd6eba19329268f6edf302b00905936cac99a3",
+    "Commit" : "aaa6aed56c21cf121e286ec93454ab7a77963fed",
     "Description" : "Render custom scrolling text, clock, sensors, and pixel art on OpenRGB matrices",
     "OpenRGBPluginAPIVersion" : 4
 }

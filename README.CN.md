@@ -18,7 +18,7 @@
 在 OpenRGB 像素屏上渲染自定义滚动文字、时钟、硬件传感器和像素艺术。
 
 # 🛠️ 下载
-## OpenRGB 1.0 和 1.0+（插件 API 版本 5）
+## OpenRGB 1.0 或以上（插件 API 版本 5）
 ### Gitlab
 - [Windows 64](https://gitlab.com/OpenRGBDevelopers/OpenRGBPixelScreenPlugin/-/jobs/artifacts/main/download?job=API5%20Windows%20x64)
 - [Linux amd64](https://gitlab.com/OpenRGBDevelopers/OpenRGBPixelScreenPlugin/-/jobs/artifacts/main/download?job=API5%20Linux%20amd64)
@@ -193,6 +193,24 @@
 ```
 
 <img width="1437" height="904" alt="image" src="https://github.com/user-attachments/assets/a3984138-a460-42b2-88eb-52d8066fb057" />
+每个像素也可以使用自己的颜色。将 1 替换为带引号的十六进制颜色代码即可，两种写法可以在同一个矩阵中混用：
+```
+[
+[0, "#ff0000", "#ff0000", 0],
+["#00ff00", 1, 1, "#00ff00"],
+[0, "#0000ff", "#0000ff", 0]
+]
+```
+0 代表熄灭，1 使用文字颜色（Text Color），0.5 等介于两者之间的数字会降低亮度。
+
+如需制作动画，将多个相同尺寸的矩阵（帧）再放入一个数组即可，播放速度由 Pixel Art Frame Time 设置：
+```
+[
+[[1, 0], [0, 1]],
+[[0, 1], [1, 0]]
+]
+```
+
 我制作了一个简单的 HTML 页面用来在线绘制像素艺术：https://pixelart.nolliergb.com/
 
 ### ⏲ 硬件传感器数据

@@ -15,7 +15,7 @@ CONFIG +=                                                                       
     silent
 
 MAJOR       = 1
-MINOR       = 0
+MINOR       = 7
 SUFFIX      = git
 
 COMMITS     = $$system("git rev-list --count HEAD")
@@ -80,6 +80,9 @@ SOURCES +=                                                                      
 # Header files
 HEADERS +=                                                                                      \
     ../common/DeviceUpdateVTableHook.h                                                          \
+    ../common/FramePacer.h                                                                      \
+    ../common/OverlayPreview.h                                                                  \
+    ../common/PixelArt.h                                                                        \
     PixelScreenPlugin.h                                                                         \
     PixelScreenTab.h                                                                            \
     DeviceSettingsPage.h                                                                        \
@@ -126,6 +129,13 @@ win32:DEFINES +=                                                                
     _CRT_SECURE_NO_WARNINGS                                                                     \
     _WINSOCK_DEPRECATED_NO_WARNINGS                                                             \
     WIN32_LEAN_AND_MEAN                                                                         \
+
+# Install release builds into the local OpenRGB plugins folder, if there is one.
+# A failed copy (OpenRGB is running and has the DLL locked) does not fail the build.
+win32:greaterThan(QT_MAJOR_VERSION, 5):CONFIG(release, debug|release) {
+    PLUGINS_DIR      = %APPDATA%\\OpenRGB\\plugins
+    QMAKE_POST_LINK += $$quote(if exist \"$$PLUGINS_DIR\" (copy /y \"$(DESTDIR_TARGET)\" \"$$PLUGINS_DIR\" || echo WARNING: plugin not installed, close OpenRGB and build again))
+}
 
 unix:!macx {
     QMAKE_CXXFLAGS += -std=c++17 -Wno-psabi
