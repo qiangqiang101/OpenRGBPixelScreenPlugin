@@ -12,10 +12,10 @@
 
 [中文 README](README.CN.md)
 
-<img width="870" height="621" alt="image" src="https://github.com/user-attachments/assets/1f94cb0d-d0f7-4d63-8864-2c253d62358f" />
-<img width="870" height="621" alt="image" src="https://github.com/user-attachments/assets/b7f89322-ac52-4860-b4c5-aa84c43c4ebc" />
+![Device](pic/device.jpg)
+![Plugin](pic/plugin.jpg)
 
-Render custom scrolling text, clock, hardware sensors and pixel art on OpenRGB matrices.
+Render custom scrolling text, clock, hardware sensors, pixel art and Spotify lyrics on OpenRGB matrices.
 
 # 🛠️ Download
 ## OpenRGB 1.0 or newer (Plugin API Version 5)
@@ -192,7 +192,7 @@ Another example: On Air on my 32x8 Matrix
 ]
 ```
 
-<img width="1437" height="904" alt="image" src="https://github.com/user-attachments/assets/a3984138-a460-42b2-88eb-52d8066fb057" />
+![PixelArt](pic/pixel.jpg)
 Pixels can also have their own color. Use a hex color code in quotes instead of 1, you can mix them in the same matrix:
 ```
 [
@@ -211,7 +211,30 @@ To make an animation, put several matrices (frames) of the same size into one mo
 ]
 ```
 
-I made a simple html page to create pixel art: https://pixelart.nolliergb.com/
+I made a simple html page to create pixel art: https://nolliergb.com/tools/pixel-art-painter/
+
+## ↔️ Span Devices
+Use several matrices like one continuous matrix. Choose the same group for each device, then set Position from left to right, starting at 1. The device at the lowest position sets the content, colors and speed for the whole group. Padding still belongs to each device.
+
+## 🎤 Spotify Lyrics
+Shows the lyrics of the song playing in Spotify, in time with the music. No Spotify login is needed.
+
+1. Play a song in the Spotify desktop app.
+2. Set Display Mode to **Spotify Lyrics**.
+3. The song title is shown first, then the lyrics when the singing starts.
+
+Good to know:
+- Short lines stay still and follow your text alignment. Long lines slide by themselves while they are sung, so Scroll Direction and Scroll Speed are not used for lyrics.
+- **When No Music** switches to another mode, such as the clock, when nothing has been playing for 10 minutes. The lyrics return as soon as you play a song. Change the time, or set it to 0 (Never) to turn this off.
+- Chinese lyrics use the Chinese font automatically. Japanese kana, Korean and Cyrillic are not supported yet and are left blank.
+- If only the song title is shown, LRCLIB probably has no synced lyrics for that song, or it could not be reached.
+- Use Span Devices to give the lyrics more room.
+
+Lyrics come from [LRCLIB](https://lrclib.net/), so an internet connection is needed. While this mode is on, the title and artist of the songs you play are sent there to find the lyrics.
+
+Requirements:
+- Windows 10 version 1809 or newer
+- Linux: `curl` and `playerctl`
 
 ### ⏲ Sensor Data
 ### Requires [Libre Hardware Monitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) and with Remote Web Server running.

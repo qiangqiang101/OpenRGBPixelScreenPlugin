@@ -53,6 +53,10 @@ private slots:
     void on_fpsSlider_valueChanged(int value);
     void on_invertColorCheck_stateChanged(int state);
     void on_deviceViewCheck_stateChanged(int state);
+    void on_lyricsIdleSpin_valueChanged(int value);
+    void on_lyricsFallbackCombo_currentIndexChanged(int index);
+    void on_spanGroupCombo_currentIndexChanged(int index);
+    void on_spanPositionSpin_valueChanged(int value);
     void on_paddingXSpin_valueChanged(int value);
     void on_paddingYSpin_valueChanged(int value);
     void on_sensorDataUpdated();
@@ -93,11 +97,16 @@ private:
     QLabel      *fpsValueLabel;
     QCheckBox   *invertColorCheck;
     QCheckBox   *deviceViewCheck;
+    QSpinBox    *lyricsIdleSpin;
+    QComboBox   *lyricsFallbackCombo;
+    QComboBox   *spanGroupCombo;
+    QSpinBox    *spanPositionSpin;
     QSpinBox    *paddingXSpin;
     QSpinBox    *paddingYSpin;
 
     void UpdateColorButton(QPushButton* button, unsigned char r, unsigned char g, unsigned char b);
     void UpdateSensorUI(bool sensor_mode);
+    void UpdateModeUI();
 
     QButtonGroup *alignGroup;
     QButtonGroup *sensorIntervalGroup;

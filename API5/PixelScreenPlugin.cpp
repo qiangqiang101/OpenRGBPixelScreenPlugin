@@ -84,6 +84,11 @@ void PixelScreenPlugin::Load(OpenRGBPluginAPIInterface* api_interface_ptr)
     // Initialize hardware sensor manager BEFORE creating UI so
     // DeviceSettingsPage constructors can connect to its signals
     sensor_manager = new HardwareSensorManager(this);
+    spotify_lyrics = new pixelscreen::SpotifyLyrics(this);
+    lyrics_timer = new QTimer(this);
+    lyrics_timer->setInterval(250);
+    connect(lyrics_timer, &QTimer::timeout, this, &PixelScreenPlugin::OnLyricsTimerTimeout);
+    lyrics_timer->start();
     sensor_timer = new QTimer(this);
     sensor_timer->setInterval(1000);
     connect(sensor_timer, &QTimer::timeout, this, &PixelScreenPlugin::OnSensorTimerTimeout);
@@ -173,6 +178,15 @@ void PixelScreenPlugin::Unload()
         sensor_manager->deleteLater();
         sensor_manager = nullptr;
     }
+    if (lyrics_timer)
+    {
+        lyrics_timer->stop();
+        lyrics_timer->deleteLater();
+        lyrics_timer = nullptr;
+    }
+    // Deleted right away: its thread must not outlive the plugin.
+    delete spotify_lyrics;
+    spotify_lyrics = nullptr;
 
     SaveSettings();
 
@@ -463,6 +477,10 @@ void PixelScreenPlugin::LoadSettings()
                     if (j.contains("custom_text")) dev_s.custom_text = j["custom_text"];
                     if (j.contains("time_format")) dev_s.time_format = j["time_format"];
                     if (j.contains("pixel_art_json")) dev_s.pixel_art_json = j["pixel_art_json"];
+                    if (j.contains("lyrics_idle_minutes")) dev_s.lyrics_idle_minutes = j["lyrics_idle_minutes"];
+                    if (j.contains("lyrics_fallback_mode")) dev_s.lyrics_fallback_mode = j["lyrics_fallback_mode"];
+                    if (j.contains("span_group")) dev_s.span_group = j["span_group"];
+                    if (j.contains("span_position")) dev_s.span_position = j["span_position"];
                     if (j.contains("pixel_art_frame_ms")) dev_s.pixel_art_frame_ms = j["pixel_art_frame_ms"];
                     if (j.contains("scroll_direction")) dev_s.scroll_direction = j["scroll_direction"];
                     if (j.contains("scroll_speed")) dev_s.scroll_speed = j["scroll_speed"];
@@ -521,6 +539,10 @@ void PixelScreenPlugin::SaveSettings()
             j["time_format"] = dev_s.time_format;
             j["pixel_art_json"] = dev_s.pixel_art_json;
             j["pixel_art_frame_ms"] = dev_s.pixel_art_frame_ms;
+            j["lyrics_idle_minutes"] = dev_s.lyrics_idle_minutes;
+            j["lyrics_fallback_mode"] = dev_s.lyrics_fallback_mode;
+            j["span_group"] = dev_s.span_group;
+            j["span_position"] = dev_s.span_position;
             j["scroll_direction"] = dev_s.scroll_direction;
             j["scroll_speed"] = dev_s.scroll_speed;
             j["fps"] = dev_s.fps;
@@ -803,24 +825,27 @@ void PixelScreenPlugin::OnSensorTimerTimeout()
     // Only run curl/fetchSensors if at least one enabled device is set to "Sensor Data" mode (display_mode == 4)
     {
         std::lock_guard<std::mutex> settings_lock(settings_mutex);
-        bool sensor_mode_enabled = false;
-        for (const auto& pair : settings.device_settings)
+        const DeviceMatrixSettings* content = FindShownContent(4);
+        if (!content) return;
+        if (!content->lhm_url.empty())
         {
-            if (pair.second.enabled && pair.second.display_mode == 4)
-            {
-                sensor_mode_enabled = true;
-                if (!pair.second.lhm_url.empty())
-                {
-                    lhm_url = pair.second.lhm_url;
-                }
-                break;
-            }
+            lhm_url = content->lhm_url;
         }
-
-        if (!sensor_mode_enabled) return;
     }
 
     sensor_manager->fetchSensors(lhm_url);
+}
+
+void PixelScreenPlugin::OnLyricsTimerTimeout()
+{
+    if (!spotify_lyrics) return;
+
+    bool needed = false;
+    {
+        std::lock_guard<std::mutex> settings_lock(settings_mutex);
+        needed = FindShownContent(5) != nullptr;
+    }
+    spotify_lyrics->Update(needed);
 }
 
 void PixelScreenPlugin::OnFrameTimerTimeout()
@@ -837,12 +862,12 @@ void PixelScreenPlugin::OnFrameTimerTimeout()
         std::map<RGBControllerInterface*, int> controller_fps;
         for (const MatrixZoneTarget& target : matrix_zones)
         {
-            int& fps = controller_fps[target.controller];
-            const auto setting = settings.device_settings.find(target.display_name);
-            if (setting != settings.device_settings.end() && setting->second.enabled)
-            {
-                fps = std::max(fps, std::max(1, setting->second.fps));
-            }
+            controller_fps[target.controller] = 0;
+        }
+        for (const CanvasSlice& slice : GetCanvasSlices())
+        {
+            int& fps = controller_fps[slice.target->controller];
+            fps = std::max(fps, std::max(1, slice.content->fps));
         }
 
         for (const auto& entry : controller_fps)
@@ -940,6 +965,64 @@ void PixelScreenPlugin::AdvanceAnimation(DeviceMatrixSettings& dev_s, bool self_
     }
 }
 
+/* The enabled matrices and what they show.
+ * Requires settings_mutex and matrix_zones_mutex. */
+std::vector<CanvasSlice> PixelScreenPlugin::GetCanvasSlices()
+{
+    std::vector<CanvasSlice> slices;
+    std::vector<pixelscreen::SpanMember> members;
+    for (const MatrixZoneTarget& target : matrix_zones)
+    {
+        const auto setting = settings.device_settings.find(target.display_name);
+        if (setting == settings.device_settings.end() || !setting->second.enabled)
+        {
+            continue;
+        }
+        CanvasSlice slice;
+        slice.target = &target;
+        slice.own    = &setting->second;
+        slices.push_back(slice);
+        members.push_back({slice.own->span_group, slice.own->span_position, target.display_name,
+                           static_cast<int>(target.matrix_map.width), static_cast<int>(target.matrix_map.height)});
+    }
+
+    for (std::size_t i = 0; i < slices.size(); ++i)
+    {
+        const pixelscreen::SpanLayout layout = pixelscreen::ComputeSpan(members, i);
+        slices[i].content       = slices[layout.leader].own;
+        slices[i].offset_x      = layout.offset_x;
+        slices[i].canvas_width  = layout.width;
+        slices[i].canvas_height = layout.height;
+    }
+    return slices;
+}
+
+/* The display mode, or its fallback while no music is playing. */
+int PixelScreenPlugin::GetShownMode(const DeviceMatrixSettings& content) const
+{
+    if (content.display_mode == 5 && content.lyrics_idle_minutes > 0
+        && spotify_lyrics && spotify_lyrics->IsIdle(std::chrono::minutes(content.lyrics_idle_minutes)))
+    {
+        return content.lyrics_fallback_mode;
+    }
+    return content.display_mode;
+}
+
+/* Settings of a canvas using the display mode, also as the current fallback, null if none is shown.
+ * Requires settings_mutex. */
+const DeviceMatrixSettings* PixelScreenPlugin::FindShownContent(int display_mode)
+{
+    std::shared_lock<std::shared_mutex> zones_lock(matrix_zones_mutex);
+    for (const CanvasSlice& slice : GetCanvasSlices())
+    {
+        if (slice.content->display_mode == display_mode || GetShownMode(*slice.content) == display_mode)
+        {
+            return slice.content;
+        }
+    }
+    return nullptr;
+}
+
 bool PixelScreenPlugin::IsPreviewEnabled(RGBControllerInterface* controller) const
 {
     for (const MatrixZoneTarget& target : matrix_zones)
@@ -965,7 +1048,6 @@ void PixelScreenPlugin::ComposeFrame(RGBControllerInterface* controller,
                                      std::vector<RGBColor>& frame)
 {
     std::vector<pixelscreen::OverlayPreview<RGBColor>::Range> zone_ranges;
-    std::vector<std::pair<const MatrixZoneTarget*, DeviceMatrixSettings*>> overlays;
 
     for (const MatrixZoneTarget& target : matrix_zones)
     {
@@ -985,12 +1067,6 @@ void PixelScreenPlugin::ComposeFrame(RGBControllerInterface* controller,
         }
         const std::size_t first = std::min<std::size_t>(target.start_idx, frame.size());
         zone_ranges.emplace_back(first, first + std::min(zone_leds, frame.size() - first));
-
-        const auto setting = settings.device_settings.find(target.display_name);
-        if (setting != settings.device_settings.end() && setting->second.enabled)
-        {
-            overlays.emplace_back(&target, &setting->second);
-        }
     }
 
     const auto preview = previews.find(controller);
@@ -1001,13 +1077,20 @@ void PixelScreenPlugin::ComposeFrame(RGBControllerInterface* controller,
     }
     background = frame;
 
-    for (const auto& overlay : overlays)
+    for (const CanvasSlice& slice : GetCanvasSlices())
     {
+        if (slice.target->controller != controller)
+        {
+            continue;
+        }
+
+        // The matrices of a span share the content's scroll position.  It moves
+        // by elapsed time, so it does not matter which of them advances it.
         if (advance_animation)
         {
-            AdvanceAnimation(*overlay.second, self_paced);
+            AdvanceAnimation(*slice.content, self_paced);
         }
-        OverlayTextOnBuffer(*overlay.first, *overlay.second, frame.data(), frame.size());
+        OverlayTextOnBuffer(*slice.target, *slice.content, slice, frame.data(), frame.size());
     }
 }
 
@@ -1214,6 +1297,7 @@ void PixelScreenPlugin::SendOverlayFrame(
 
 void PixelScreenPlugin::OverlayTextOnBuffer(const MatrixZoneTarget& target,
                                             DeviceMatrixSettings& dev_s,
+                                            const CanvasSlice& slice,
                                             RGBColor* colors,
                                             std::size_t color_count)
 {
@@ -1234,13 +1318,20 @@ void PixelScreenPlugin::OverlayTextOnBuffer(const MatrixZoneTarget& target,
         bool blink_off;  // true = glyph occupies space but renders no pixels
     };
 
+    // Lyrics move on their own, in time with the song.
+    const int display_mode = GetShownMode(dev_s);
+    const bool is_lyrics = (display_mode == 5);
+    const std::string scroll_direction = is_lyrics ? "Off" : dev_s.scroll_direction;
+    std::string font_size = dev_s.font_size;
+    float lyric_progress = 0.0f;
+
     int total_width = 0;
     int total_height = 0;
     int glyph_h = 8;
     std::vector<RenderedGlyph> rendered_glyphs;
     const pixelscreen::PixelArtFrame* art_frame = nullptr; // pixel art only
 
-    if (dev_s.display_mode == 2 || dev_s.display_mode == 3)
+    if (display_mode == 2 || display_mode == 3)
     {
         if (!dev_s.parsed_art || dev_s.parsed_art_json != dev_s.pixel_art_json)
         {
@@ -1257,7 +1348,7 @@ void PixelScreenPlugin::OverlayTextOnBuffer(const MatrixZoneTarget& target,
     else
     {
         std::string text = "";
-        bool is_time_mode = (dev_s.display_mode == 0);
+        bool is_time_mode = (display_mode == 0);
         bool colon_blink_off = false;
         if (is_time_mode)
         {
@@ -1265,16 +1356,32 @@ void PixelScreenPlugin::OverlayTextOnBuffer(const MatrixZoneTarget& target,
             QTime now = QTime::currentTime();
             colon_blink_off = (now.second() % 2 != 0);
         }
-        else if (dev_s.display_mode == 1)
+        else if (display_mode == 1)
         {
             text = dev_s.custom_text;
         }
-        else if (dev_s.display_mode == 4)
+        else if (display_mode == 4)
         {
             if (sensor_manager)
                 text = sensor_manager->resolveFormat(dev_s.sensor_format);
             else
                 text = dev_s.sensor_format;
+        }
+        else if (is_lyrics && spotify_lyrics)
+        {
+            const pixelscreen::LyricView view = spotify_lyrics->GetView();
+            text = view.text;
+            lyric_progress = view.progress;
+
+            // Only this font has Chinese characters
+            for (const std::string& ch : SplitUTF8(text))
+            {
+                if (ch.length() > 1 && zh_font.count(ch))
+                {
+                    font_size = "Chinese";
+                    break;
+                }
+            }
         }
 
         // Split text into lines on \n
@@ -1297,7 +1404,7 @@ void PixelScreenPlugin::OverlayTextOnBuffer(const MatrixZoneTarget& target,
                 std::vector<std::string> first_chars = SplitUTF8(line);
                 if (!first_chars.empty())
                 {
-                    Glyph sample = GetGlyph(first_chars[0], dev_s.font_size, is_time_mode);
+                    Glyph sample = GetGlyph(first_chars[0], font_size, is_time_mode);
                     if (sample.height > 0) { glyph_h = (int)sample.height; break; }
                 }
             }
@@ -1311,7 +1418,7 @@ void PixelScreenPlugin::OverlayTextOnBuffer(const MatrixZoneTarget& target,
             std::vector<std::string> chars = SplitUTF8(line);
             int w = 0;
             for (const auto& ch : chars)
-                w += GetSpacing(ch, dev_s.font_size, is_time_mode);
+                w += GetSpacing(ch, font_size, is_time_mode);
             line_widths.push_back(w);
         }
 
@@ -1335,8 +1442,8 @@ void PixelScreenPlugin::OverlayTextOnBuffer(const MatrixZoneTarget& target,
             int line_x = 0;
             for (const auto& ch : chars)
             {
-                Glyph g = GetGlyph(ch, dev_s.font_size, is_time_mode);
-                int spacing = GetSpacing(ch, dev_s.font_size, is_time_mode);
+                Glyph g = GetGlyph(ch, font_size, is_time_mode);
+                int spacing = GetSpacing(ch, font_size, is_time_mode);
                 bool blink_off = colon_blink_off && (ch == ":");
                 rendered_glyphs.push_back({g, line_x + line_align, line_y, blink_off});
                 line_x += spacing;
@@ -1347,25 +1454,25 @@ void PixelScreenPlugin::OverlayTextOnBuffer(const MatrixZoneTarget& target,
         if (total_height <= 0) total_height = 1;
     }
 
-    bool is_vert_scroll = (dev_s.scroll_direction == "Up" || dev_s.scroll_direction == "Down" ||
-                           dev_s.scroll_direction == "Ping-Pong Up down" || dev_s.scroll_direction == "Ping-Pong Up Down");
-    bool is_horiz_scroll = (dev_s.scroll_direction == "Left" || dev_s.scroll_direction == "Right" || dev_s.scroll_direction == "Ping-Pong");
+    bool is_vert_scroll = (scroll_direction == "Up" || scroll_direction == "Down" ||
+                           scroll_direction == "Ping-Pong Up down" || scroll_direction == "Ping-Pong Up Down");
+    bool is_horiz_scroll = (scroll_direction == "Left" || scroll_direction == "Right" || scroll_direction == "Ping-Pong");
 
     int buffer_width = total_width;
-    if (dev_s.scroll_direction == "Left" || dev_s.scroll_direction == "Right")
+    if (scroll_direction == "Left" || scroll_direction == "Right")
     {
-        buffer_width += matrix_w / 2;
+        buffer_width += slice.canvas_width / 2;
     }
 
     int buffer_height = total_height;
-    if (dev_s.scroll_direction == "Up" || dev_s.scroll_direction == "Down")
+    if (scroll_direction == "Up" || scroll_direction == "Down")
     {
-        buffer_height += matrix_h / 2;
+        buffer_height += slice.canvas_height / 2;
     }
     
-    if (dev_s.scroll_direction == "Ping-Pong")
+    if (scroll_direction == "Ping-Pong")
     {
-        float min_offset = (float)matrix_w - (float)buffer_width;
+        float min_offset = (float)slice.canvas_width - (float)buffer_width;
         if (min_offset > 0.0f) min_offset = 0.0f;
         
         if (dev_s.scroll_offset <= min_offset)
@@ -1379,9 +1486,9 @@ void PixelScreenPlugin::OverlayTextOnBuffer(const MatrixZoneTarget& target,
             dev_s.ping_pong_direction = -1;
         }
     }
-    else if (dev_s.scroll_direction == "Ping-Pong Up down" || dev_s.scroll_direction == "Ping-Pong Up Down")
+    else if (scroll_direction == "Ping-Pong Up down" || scroll_direction == "Ping-Pong Up Down")
     {
-        float min_offset = (float)matrix_h - (float)buffer_height;
+        float min_offset = (float)slice.canvas_height - (float)buffer_height;
         if (min_offset > 0.0f) min_offset = 0.0f;
 
         if (dev_s.scroll_offset <= min_offset)
@@ -1415,12 +1522,16 @@ void PixelScreenPlugin::OverlayTextOnBuffer(const MatrixZoneTarget& target,
     {
         if (dev_s.text_align == 1)      // Center
         {
-            screen_align = ((int)matrix_w - total_width) / 2;
+            screen_align = ((int)slice.canvas_width - total_width) / 2;
         }
         else if (dev_s.text_align == 2) // End
         {
-            screen_align = (int)matrix_w - total_width;
+            screen_align = (int)slice.canvas_width - total_width;
         }
+    }
+    if (is_lyrics && total_width > (int)slice.canvas_width)
+    {
+        screen_align = -(int)std::lround((total_width - (int)slice.canvas_width) * lyric_progress);
     }
 
     RGBColor text_color = ToRGBColor(dev_s.text_r, dev_s.text_g, dev_s.text_b);
@@ -1438,11 +1549,11 @@ void PixelScreenPlugin::OverlayTextOnBuffer(const MatrixZoneTarget& target,
             int src_x;
             if (!is_horiz_scroll)
             {
-                src_x = (int)x - screen_align;
+                src_x = slice.offset_x + (int)x - screen_align;
             }
             else
             {
-                src_x = (int)std::floor((float)x - dev_s.scroll_offset) % buffer_width;
+                src_x = (int)std::floor((float)(slice.offset_x + (int)x) - dev_s.scroll_offset) % buffer_width;
                 if (src_x < 0) src_x += buffer_width;
             }
             
@@ -1457,8 +1568,8 @@ void PixelScreenPlugin::OverlayTextOnBuffer(const MatrixZoneTarget& target,
                 if (src_y < 0) src_y += buffer_height;
             }
 
-            src_x = src_x - dev_s.padding_x;
-            src_y = src_y - dev_s.padding_y;
+            src_x = src_x - slice.own->padding_x;
+            src_y = src_y - slice.own->padding_y;
             
             bool pixel_on = false;
             const pixelscreen::PixelArtCell* art_cell = nullptr;

@@ -15,7 +15,7 @@ CONFIG +=                                                                       
     silent
 
 MAJOR       = 1
-MINOR       = 7
+MINOR       = 8
 SUFFIX      = git
 
 COMMITS     = $$system("git rev-list --count HEAD")
@@ -83,6 +83,10 @@ HEADERS +=                                                                      
     ../common/FramePacer.h                                                                      \
     ../common/OverlayPreview.h                                                                  \
     ../common/PixelArt.h                                                                        \
+    ../common/SpanLayout.h                                                                      \
+    ../common/SpotifyLyrics.h                                                                   \
+    ../common/SpotifyPlayer.h                                                                   \
+    ../common/SyncedLyrics.h                                                                    \
     PixelScreenPlugin.h                                                                         \
     PixelScreenTab.h                                                                            \
     DeviceSettingsPage.h                                                                        \
@@ -92,6 +96,7 @@ HEADERS +=                                                                      
 
 # Source files
 SOURCES +=                                                                                      \
+    ../common/SpotifyPlayer.cpp                                                                 \
     PixelScreenPlugin.cpp                                                                       \
     PixelScreenTab.cpp                                                                          \
     DeviceSettingsPage.cpp                                                                      \

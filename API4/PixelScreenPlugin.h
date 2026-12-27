@@ -29,6 +29,8 @@
 #include "../common/FramePacer.h"
 #include "../common/OverlayPreview.h"
 #include "../common/PixelArt.h"
+#include "../common/SpanLayout.h"
+#include "../common/SpotifyLyrics.h"
 
 // Font structure representing a character's LED matrix layout
 struct Glyph
@@ -44,13 +46,15 @@ struct MatrixZoneTarget
     RGBController* controller;
     unsigned int zone_idx;
     std::string display_name;
+    int width = 0;
+    int height = 0;
 };
 
 // Per-device matrix settings structure
 struct DeviceMatrixSettings
 {
     bool enabled = false;
-    int display_mode = 1;       // 0: Time, 1: Custom Text, 2: Pixel Art, 3: Pixel Art (alt), 4: Sensor Data
+    int display_mode = 1;       // 0: Time, 1: Custom Text, 2: Pixel Art, 3: Pixel Art (alt), 4: Sensor Data, 5: Spotify Lyrics
     std::string font_size = "Medium"; // "Small", "Medium", "Large", "Chinese"
     std::string custom_text = "OpenRGB";
     std::string time_format = "hh:mm tt";
@@ -71,6 +75,11 @@ struct DeviceMatrixSettings
     int padding_y = 0;
     int text_align = 0; // 0: Start, 1: Center, 2: End
 
+    int lyrics_idle_minutes = 10; // without music until the fallback is shown, 0: never
+    int lyrics_fallback_mode = 0; // a display_mode other than 5
+    int span_group = 0;    // 0: Off, same number: one continuous matrix
+    int span_position = 1; // from left to right
+
     // Runtime state
     float scroll_offset = 0.0f;
     int ping_pong_direction = -1;
@@ -78,6 +87,17 @@ struct DeviceMatrixSettings
     double animation_accumulator = 0.0;
     std::shared_ptr<const pixelscreen::PixelArt> parsed_art; // cache of parsed_art_json
     std::string parsed_art_json;
+};
+
+// Part of a canvas shown by one enabled matrix.  Without a span it is all of it.
+struct CanvasSlice
+{
+    const MatrixZoneTarget* target = nullptr;
+    DeviceMatrixSettings*   own = nullptr;     // settings of the matrix itself
+    DeviceMatrixSettings*   content = nullptr; // settings of the canvas
+    int offset_x = 0;
+    int canvas_width = 0;
+    int canvas_height = 0;
 };
 
 struct MatrixTextSettings
@@ -146,6 +166,7 @@ public slots:
 private slots:
     void                        OnSensorTimerTimeout();
     void                        OnFrameTimerTimeout();
+    void                        OnLyricsTimerTimeout();
 
 public:
     /*-----------------------------------------------------*\
@@ -160,6 +181,8 @@ private:
     PixelScreenTab*                    ui = nullptr;
     HardwareSensorManager*             sensor_manager = nullptr;
     QTimer*                            sensor_timer = nullptr;
+    QTimer*                            lyrics_timer = nullptr;
+    pixelscreen::SpotifyLyrics*            spotify_lyrics = nullptr;
     QTimer*                            frame_timer = nullptr;
     MatrixTextSettings                 settings;
     std::mutex                         settings_mutex;
@@ -195,8 +218,12 @@ private:
     void                                AdvanceAnimation(DeviceMatrixSettings& dev_settings, bool self_paced);
     void                                OverlayTextOnBuffer(const MatrixZoneTarget& target,
                                                             DeviceMatrixSettings& dev_settings,
+                                                            const CanvasSlice& slice,
                                                             RGBColor* colors,
                                                             std::size_t color_count);
+    std::vector<CanvasSlice>            GetCanvasSlices();
+    const DeviceMatrixSettings*         FindShownContent(int display_mode);
+    int                                 GetShownMode(const DeviceMatrixSettings& content) const;
     bool                                IsPreviewEnabled(RGBController* controller) const;
     void                                ComposeFrame(RGBController* controller,
                                                      bool advance_animation,

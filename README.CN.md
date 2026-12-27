@@ -12,10 +12,10 @@
 
 [English README](README.md)
 
-<img width="870" height="621" alt="image" src="https://github.com/user-attachments/assets/1f94cb0d-d0f7-4d63-8864-2c253d62358f" />
-<img width="870" height="621" alt="image" src="https://github.com/user-attachments/assets/b7f89322-ac52-4860-b4c5-aa84c43c4ebc" />
+![Device](pic/device.jpg)
+![Plugin](pic/plugin.jpg)
 
-在 OpenRGB 像素屏上渲染自定义滚动文字、时钟、硬件传感器和像素艺术。
+在 OpenRGB 像素屏上渲染自定义滚动文字、时钟、硬件传感器、像素艺术和 Spotify 歌词。
 
 # 🛠️ 下载
 ## OpenRGB 1.0 或以上（插件 API 版本 5）
@@ -192,7 +192,7 @@
 ]
 ```
 
-<img width="1437" height="904" alt="image" src="https://github.com/user-attachments/assets/a3984138-a460-42b2-88eb-52d8066fb057" />
+![PixelArt](pic/pixel.jpg)
 每个像素也可以使用自己的颜色。将 1 替换为带引号的十六进制颜色代码即可，两种写法可以在同一个矩阵中混用：
 ```
 [
@@ -211,7 +211,30 @@
 ]
 ```
 
-我制作了一个简单的 HTML 页面用来在线绘制像素艺术：https://pixelart.nolliergb.com/
+我制作了一个简单的 HTML 页面用来在线绘制像素艺术：https://nolliergb.com/tools/pixel-art-painter/
+
+## ↔️ 跨设备显示 (Span Devices)
+将多个矩阵当作一个连续的矩阵使用。为每个设备选择相同的组（Group），再从左到右设置位置（Position），从 1 开始。位置最小的设备决定整组的内容、颜色和速度，边距（Padding）仍由各设备单独设置。
+
+## 🎤 Spotify 歌词 (Spotify Lyrics)
+与音乐同步显示 Spotify 正在播放的歌曲的歌词，无需登录 Spotify。
+
+1. 在 Spotify 桌面应用中播放歌曲。
+2. 将显示模式（Display Mode）设为 **Spotify Lyrics**。
+3. 首先显示歌曲标题，开始演唱后显示歌词。
+
+使用说明：
+- 较短的歌词保持静止，并遵循文字对齐设置。较长的歌词会在演唱时自动滑动，因此歌词不使用滚动方向（Scroll Direction）和滚动速度（Scroll Speed）。
+- **When No Music**：连续 10 分钟没有播放音乐时，切换到其他模式（例如时钟）。再次播放歌曲后会立即恢复显示歌词。你可以更改时间，或设为 0（Never）关闭此功能。
+- 中文歌词会自动使用中文字体。暂不支持日文假名、韩文和西里尔字母，这些字符会显示为空白。
+- 如果只显示歌曲标题，可能是 LRCLIB 没有该歌曲的同步歌词，或无法连接到该网站。
+- 使用跨设备显示（Span Devices）可以为歌词提供更多空间。
+
+歌词来自 [LRCLIB](https://lrclib.net/)，因此需要连接互联网。启用此模式时，所播放歌曲的标题和歌手会发送到该网站以查找歌词。
+
+系统要求：
+- Windows 10 1809 或更高版本
+- Linux：`curl` 和 `playerctl`
 
 ### ⏲ 硬件传感器数据
 ### 需要配合 [Libre Hardware Monitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) 运行，并开启其远程 Web 服务器（Remote Web Server）。

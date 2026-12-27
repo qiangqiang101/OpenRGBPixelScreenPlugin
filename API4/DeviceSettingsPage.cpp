@@ -33,13 +33,48 @@ DeviceSettingsPage::DeviceSettingsPage(PixelScreenPlugin* plugin_ptr, const std:
                                 "Turn this off before saving a profile, or the visible frame is saved as LED colors.");
     formLayout->addRow("Preview:", deviceViewCheck);
 
+    spanGroupCombo = new QComboBox(settingsGroupBox);
+    spanGroupCombo->addItems({"Off", "Group 1", "Group 2", "Group 3", "Group 4"});
+    spanGroupCombo->setToolTip("Devices in the same group work like one continuous matrix.\n"
+                               "The device with the lowest position sets the content, colors and speed for all of them.");
+    spanPositionSpin = new QSpinBox(settingsGroupBox);
+    spanPositionSpin->setRange(1, 16);
+    spanPositionSpin->setToolTip("Order from left to right, 1 is the leftmost device");
+    QHBoxLayout *spanLayout = new QHBoxLayout();
+    spanLayout->addWidget(spanGroupCombo);
+    spanLayout->addWidget(new QLabel("Position:"));
+    spanLayout->addWidget(spanPositionSpin);
+    spanLayout->addStretch(1);
+    formLayout->addRow("Span Devices:", spanLayout);
+
     // 1. Display Mode
     displayModeCombo = new QComboBox(settingsGroupBox);
     displayModeCombo->addItem("Time / Clock");
     displayModeCombo->addItem("Custom Text");
     displayModeCombo->addItem("Pixel Art");
     displayModeCombo->addItem("Sensor Data");
+    displayModeCombo->addItem("Spotify Lyrics");
+    displayModeCombo->setItemData(4, "Lyrics of the song playing in the Spotify desktop app.\n"
+                                     "The song title and artist are sent to lrclib.net to find them.", Qt::ToolTipRole);
     formLayout->addRow("Display Mode:", displayModeCombo);
+
+    lyricsIdleSpin = new QSpinBox(settingsGroupBox);
+    lyricsIdleSpin->setRange(0, 999);
+    lyricsIdleSpin->setSuffix(" min");
+    lyricsIdleSpin->setSpecialValueText("Never");
+    lyricsFallbackCombo = new QComboBox(settingsGroupBox);
+    lyricsFallbackCombo->addItems({"Time / Clock", "Custom Text", "Pixel Art", "Sensor Data"});
+    const QString fallback_tip = "Shown when Spotify has not been playing for this time.\n"
+                                 "The lyrics return as soon as music plays again.";
+    lyricsIdleSpin->setToolTip(fallback_tip);
+    lyricsFallbackCombo->setToolTip(fallback_tip);
+    QHBoxLayout *lyricsLayout = new QHBoxLayout();
+    lyricsLayout->addWidget(new QLabel("After"));
+    lyricsLayout->addWidget(lyricsIdleSpin);
+    lyricsLayout->addWidget(new QLabel("show"));
+    lyricsLayout->addWidget(lyricsFallbackCombo);
+    lyricsLayout->addStretch(1);
+    formLayout->addRow("When No Music:", lyricsLayout);
 
     // 2. Font Size
     fontSizeCombo = new QComboBox(settingsGroupBox);
@@ -207,6 +242,10 @@ DeviceSettingsPage::DeviceSettingsPage(PixelScreenPlugin* plugin_ptr, const std:
     // Signal connections
     connect(enabledCheck, &QCheckBox::stateChanged, this, &DeviceSettingsPage::on_enabledCheck_stateChanged);
     connect(deviceViewCheck, &QCheckBox::stateChanged, this, &DeviceSettingsPage::on_deviceViewCheck_stateChanged);
+    connect(spanGroupCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &DeviceSettingsPage::on_spanGroupCombo_currentIndexChanged);
+    connect(spanPositionSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, &DeviceSettingsPage::on_spanPositionSpin_valueChanged);
+    connect(lyricsIdleSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, &DeviceSettingsPage::on_lyricsIdleSpin_valueChanged);
+    connect(lyricsFallbackCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &DeviceSettingsPage::on_lyricsFallbackCombo_currentIndexChanged);
     connect(displayModeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &DeviceSettingsPage::on_displayModeCombo_currentIndexChanged);
     connect(fontSizeCombo, &QComboBox::currentTextChanged, this, &DeviceSettingsPage::on_fontSizeCombo_currentTextChanged);
     connect(customTextEdit, &QTextEdit::textChanged, this, &DeviceSettingsPage::on_customTextEdit_textChanged);
@@ -254,23 +293,22 @@ void DeviceSettingsPage::LoadSettingsToPage()
 
     enabledCheck->setChecked(dev_s.enabled);
     deviceViewCheck->setChecked(dev_s.show_in_device_view);
+    spanGroupCombo->setCurrentIndex(dev_s.span_group);
+    spanPositionSpin->setValue(dev_s.span_position);
+    spanPositionSpin->setEnabled(dev_s.span_group != 0);
 
     // Map internal display_mode to combo index:
-    // 0->0(Time), 1->1(Custom), 2->2(PixelArt), 3->2(PixelArt alt), 4->3(Sensor)
+    // 0->0(Time), 1->1(Custom), 2->2(PixelArt), 3->2(PixelArt alt), 4->3(Sensor), 5->4(Lyrics)
     int mode_idx = dev_s.display_mode;
     if (mode_idx == 3) mode_idx = 2;
     else if (mode_idx == 4) mode_idx = 3;
-    else if (mode_idx > 4) mode_idx = 1;
+    else if (mode_idx == 5) mode_idx = 4;
+    else if (mode_idx > 5) mode_idx = 1;
     displayModeCombo->setCurrentIndex(mode_idx);
 
-    bool is_sensor = (mode_idx == 3);
-    bool is_art    = (mode_idx == 2);
-    fontSizeCombo->setEnabled(!is_art);
-    timeFormatEdit->setEnabled(mode_idx == 0);
-    customTextEdit->setEnabled(mode_idx == 1);
-    pixelArtEdit->setEnabled(is_art);
-    pixelArtFrameSpin->setEnabled(is_art);
-    UpdateSensorUI(is_sensor);
+    lyricsIdleSpin->setValue(dev_s.lyrics_idle_minutes);
+    lyricsFallbackCombo->setCurrentIndex(dev_s.lyrics_fallback_mode >= 3 ? dev_s.lyrics_fallback_mode - 1 : dev_s.lyrics_fallback_mode);
+    UpdateModeUI();
 
     fontSizeCombo->setCurrentText(QString::fromStdString(dev_s.font_size));
     customTextEdit->setPlainText(QString::fromStdString(dev_s.custom_text));
@@ -306,6 +344,29 @@ void DeviceSettingsPage::LoadSettingsToPage()
     on_sensorDataUpdated();
 
     loading_ui = false;
+}
+
+/* Enables the settings of the selected mode, and those of its fallback. */
+void DeviceSettingsPage::UpdateModeUI()
+{
+    const int  mode         = displayModeCombo->currentIndex();
+    const bool is_lyrics    = (mode == 4);
+    const bool has_fallback = is_lyrics && lyricsIdleSpin->value() > 0;
+    const auto uses = [&](int index)
+    {
+        return mode == index || (has_fallback && lyricsFallbackCombo->currentIndex() == index);
+    };
+
+    lyricsIdleSpin->setEnabled(is_lyrics);
+    lyricsFallbackCombo->setEnabled(has_fallback);
+    fontSizeCombo->setEnabled(mode != 2);
+    timeFormatEdit->setEnabled(uses(0));
+    customTextEdit->setEnabled(uses(1));
+    pixelArtEdit->setEnabled(uses(2));
+    pixelArtFrameSpin->setEnabled(uses(2));
+    UpdateSensorUI(uses(3));
+    scrollDirCombo->setEnabled(!is_lyrics || has_fallback);
+    scrollSpeedSlider->setEnabled(!is_lyrics || has_fallback);
 }
 
 void DeviceSettingsPage::UpdateSensorUI(bool sensor_mode)
@@ -348,27 +409,60 @@ void DeviceSettingsPage::on_deviceViewCheck_stateChanged(int state)
     });
 }
 
+void DeviceSettingsPage::on_lyricsIdleSpin_valueChanged(int value)
+{
+    if (loading_ui) return;
+    plugin->UpdateDeviceSettings(device_name, [value](DeviceMatrixSettings& settings)
+    {
+        settings.lyrics_idle_minutes = value;
+    });
+    UpdateModeUI();
+}
+
+void DeviceSettingsPage::on_lyricsFallbackCombo_currentIndexChanged(int index)
+{
+    if (loading_ui) return;
+    // Same order as the display modes, see on_displayModeCombo_currentIndexChanged
+    plugin->UpdateDeviceSettings(device_name, [index](DeviceMatrixSettings& settings)
+    {
+        settings.lyrics_fallback_mode = index >= 2 ? index + 1 : index;
+    });
+    UpdateModeUI();
+}
+
+void DeviceSettingsPage::on_spanGroupCombo_currentIndexChanged(int index)
+{
+    if (loading_ui) return;
+    plugin->UpdateDeviceSettings(device_name, [index](DeviceMatrixSettings& settings)
+    {
+        settings.span_group = index;
+    });
+    spanPositionSpin->setEnabled(index != 0);
+}
+
+void DeviceSettingsPage::on_spanPositionSpin_valueChanged(int value)
+{
+    if (loading_ui) return;
+    plugin->UpdateDeviceSettings(device_name, [value](DeviceMatrixSettings& settings)
+    {
+        settings.span_position = value;
+    });
+}
+
 void DeviceSettingsPage::on_displayModeCombo_currentIndexChanged(int index)
 {
     if (loading_ui) return;
-    // Combo: 0=Time, 1=Custom, 2=PixelArt, 3=Sensor
-    // Internal: 0=Time, 1=Custom, 3=PixelArt, 4=Sensor
+    // Combo: 0=Time, 1=Custom, 2=PixelArt, 3=Sensor, 4=Lyrics
+    // Internal: 0=Time, 1=Custom, 3=PixelArt, 4=Sensor, 5=Lyrics
     plugin->UpdateDeviceSettings(device_name, [index](DeviceMatrixSettings& settings)
     {
         if (index == 2) settings.display_mode = 3;
         else if (index == 3) settings.display_mode = 4;
+        else if (index == 4) settings.display_mode = 5;
         else settings.display_mode = index;
     });
 
-    bool is_sensor = (index == 3);
-    bool is_art    = (index == 2);
-    fontSizeCombo->setEnabled(!is_art);
-    timeFormatEdit->setEnabled(index == 0);
-    customTextEdit->setEnabled(index == 1);
-    pixelArtEdit->setEnabled(is_art);
-    pixelArtFrameSpin->setEnabled(is_art);
-    UpdateSensorUI(is_sensor);
-
+    UpdateModeUI();
 }
 
 void DeviceSettingsPage::on_fontSizeCombo_currentTextChanged(const QString &text)
