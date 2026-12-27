@@ -236,7 +236,7 @@ Requirements:
 - Windows 10 version 1809 or newer
 - Linux: `curl` and `playerctl`
 
-### ⏲ Sensor Data
+## ⏲ Sensor Data
 ### Requires [Libre Hardware Monitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) and with Remote Web Server running.
 
 Add your sensors from the Sensor list into Sensor Format, you can combine with normal text and Sensors for example:

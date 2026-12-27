@@ -236,7 +236,7 @@
 - Windows 10 1809 或更高版本
 - Linux：`curl` 和 `playerctl`
 
-### ⏲ 硬件传感器数据
+## ⏲ 硬件传感器数据
 ### 需要配合 [Libre Hardware Monitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) 运行，并开启其远程 Web 服务器（Remote Web Server）。
 
 在传感器列表中选择你的传感器并添加至传感器格式中，你还可以结合普通文本和传感器，例如：
